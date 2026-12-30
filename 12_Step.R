@@ -2256,6 +2256,15 @@ local({
                   normalized, list(setNames = inspect(stats::setNames)))
       fingerprint(kernel[sort(names(kernel))])
     }
+    # Accept only the exact former v1 ID from a verified checkpoint.
+    # Preserve its provenance so resumed blocks use the original configuration.
+    legacy_algorithm <- function(id) {
+      if (!is.character(id) || length(id) != 1L || is.na(id) ||
+          !is.null(attributes(id))) return(FALSE)
+      digest <- unname(tools::sha256sum(bytes = charToRaw(id)))
+      identical(digest,
+        "980efd0f07b551defbbe411ea6724508dc03ae9af96e60d23faf76f2ccbf3505")
+    }
     config <- tryCatch({
       if (!present[1L]) stop("Configuration unavailable: ",
                              rel(configuration), call. = FALSE)
@@ -2272,7 +2281,7 @@ local({
       versions <- environment$required_package_versions
       library_version <- versions$version[versions$package == "psychonetrics"]
       stopifnot(length(library_version) == 1L)
-      expected <- list(algorithm = "mannelli.m3.case-dropping.v1",
+      expected <- list(algorithm = "darktriad.m3.case-dropping.v1",
         kernel = expected_kernel(bootstrap_source()),
         data = sha(safe_file(original)),
         step09 = sha(safe_file(rds_path)), R = environment$r_version,
@@ -2280,6 +2289,9 @@ local({
         seed = 40700L, rng = c("L'Ecuyer-CMRG", "Inversion", "Rejection"),
         attempts = 200L,
         drops = quotas, block_size = 25L, schedule = fingerprint(schedule))
+      if (legacy_algorithm(config[["algorithm"]])) {
+        expected$algorithm <- config[["algorithm"]]
+      }
       fields <- names(expected)
       matching <- vapply(fields, function(name) identical(config[[name]],
                          expected[[name]]), logical(1))
@@ -2975,21 +2987,41 @@ local({
   #-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=#
   ## 12.6 Check the numbered tables and figures in the latest thesis
   #-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=#
-  scratch <- tempfile("mannelli-validation-")
+  scratch <- tempfile("darktriad-validation-")
   if (!dir.create(scratch, mode = "0700"))
     stop("Cannot create the verification workspace.")
   # The scratch directory is used only for extracts of existing files.
   run_thesis <- function() {
     on.exit(unlink(scratch, recursive = TRUE), add = TRUE)
     configured <- getOption("darktriad.validation.thesis",
-                            Sys.getenv("MANNELLI_THESIS_DOCX", unset = ""))
-    candidates <- if (nzchar(configured)) configured else unique(unlist(lapply(
-      c(root, file.path(root, "Scrittura")), function(directory) {
-        list.files(directory, "Mannelli.*(definitiva|finale).*\\.docx$",
-                   full.names = TRUE, ignore.case = TRUE)
-      })))
+                            Sys.getenv("DARKTRIAD_THESIS_DOCX", unset = ""))
+    # Only auto-select a final document whose text identifies this study.
+    # An explicit path takes precedence, including when the file is absent.
+    study_doc <- function(path) {
+      tryCatch({
+        con <- unz(path, "word/document.xml", open = "rb")
+        on.exit(close(con), add = TRUE)
+        doc <- xml2::read_xml(con, options = "NONET")
+        runs <- xml2::xml_find_all(doc, "//w:t", xml2::xml_ns(doc))
+        text <- paste(xml2::xml_text(utils::head(runs, 500L)), collapse = "")
+        key <- tolower(gsub("[^a-zA-Z]", "", text))
+        all(vapply(c("darktriad", "fakinggood", "fakingbad"), function(x)
+          grepl(x, key, fixed = TRUE), logical(1)))
+      }, error = function(e) FALSE)
+    }
+    explicit <- nzchar(configured)
+    candidates <- if (explicit) configured else list.files(
+      c(root, file.path(root, "Scrittura")),
+      "(definitiva|finale).*\\.docx$", full.names = TRUE, ignore.case = TRUE
+    )
     candidates <- candidates[!startsWith(basename(candidates), "~$") &
                              usable(candidates)]
+    missing_reader <- length(candidates) &&
+      !requireNamespace("xml2", quietly = TRUE)
+    if (!explicit && length(candidates)) {
+      candidates <- if (!missing_reader)
+        candidates[vapply(candidates, study_doc, logical(1))] else character()
+    }
     thesis <- if (length(candidates))
       candidates[which.max(file.info(candidates)$mtime)] else ""
     old_word <- file.path(root, "Scrittura",
@@ -3039,7 +3071,8 @@ local({
       rep(file.path(root, "Figure_EI_M3", "Figure_8_9_10_APA"), 3L))
     local_graphics <- file.path(graph_folders, graphic_basename)
     rendered_dir <- getOption("darktriad.validation.rendered_png",
-                    Sys.getenv("MANNELLI_VALIDATION_RENDERED_PNG", unset = ""))
+                    Sys.getenv("DARKTRIAD_VALIDATION_RENDERED_PNG",
+                               unset = ""))
     if (nzchar(rendered_dir))
       local_graphics[5:10] <- file.path(rendered_dir, graphic_basename[5:10])
     else {
@@ -3082,9 +3115,11 @@ local({
     )
     manifest_word <- if (nzchar(thesis))
       manifest_rows("12", thesis, "tesi verificata") else NULL
-    if (!nzchar(thesis) || !requireNamespace("xml2", quietly = TRUE)) {
-      reason <- if (!nzchar(thesis))
-        "Documento della tesi assente." else "Pacchetto xml2 non disponibile."
+    if (!nzchar(thesis) || missing_reader) {
+      reason <- if (!missing_reader)
+        paste("Tesi non individuata. Indicare il file con",
+              "darktriad.validation.thesis o DARKTRIAD_THESIS_DOCX.") else
+        "Pacchetto xml2 non disponibile."
       record("12.thesis.input", "12",
              "Disponibilità della tesi Word e del lettore OOXML",
              "tesi .docx e xml2", reason, "NOT_TESTED")
@@ -3470,7 +3505,7 @@ local({
           "Replica", "RQ3", "Step07", "01_EI_M3.csv")),
                               error = identity)
     review_path <- getOption("darktriad.validation.figure_review",
-                             Sys.getenv("MANNELLI_VALIDATION_FIGURE_REVIEW",
+                             Sys.getenv("DARKTRIAD_VALIDATION_FIGURE_REVIEW",
                               unset = ""))
     visual <- if (nzchar(review_path) && usable(review_path)) {
       tryCatch(read_csv(review_path), error = function(e) NULL)
@@ -3685,7 +3720,7 @@ local({
   dependencies <- local({
     entries <- list()
     repo <- getOption("darktriad.validation.repo",
-                      Sys.getenv("MANNELLI_REFERENCE_REPO"))
+                      Sys.getenv("DARKTRIAD_REFERENCE_REPO"))
     if (!is.character(repo) || length(repo) != 1L || is.na(repo)) repo <- ""
     if (!nzchar(repo) && file.exists(file.path(root, ".git"))) repo <- root
     git <- unname(Sys.which("git"))
@@ -3701,14 +3736,13 @@ local({
     audited_ref <- ""
     revision <- ""
     requested_ref <- getOption("darktriad.validation.ref",
-      Sys.getenv("MANNELLI_REFERENCE_REF"))
+      Sys.getenv("DARKTRIAD_REFERENCE_REF"))
     if (!is.character(requested_ref) ||
         length(requested_ref) != 1L || is.na(requested_ref))
       requested_ref <- ""
     refs <- if (nzchar(requested_ref))
       requested_ref else c("refs/heads/main", "refs/remotes/origin/main",
-      "refs/heads/migration/mannelli-00-08",
-      "refs/remotes/origin/migration/mannelli-00-08", "HEAD")
+                           "HEAD")
     for (ref in refs) {
       revision <- git_read(c("rev-parse", "--verify", "--end-of-options",
                              shQuote(paste0(ref, "^{commit}"))))
@@ -3733,10 +3767,15 @@ local({
     literal <- function(source, text)
       any(grepl(paste0('"', text, '"'), source, fixed = TRUE))
     archive <- character()
-    for (ref in c("refs/heads/archivio/mannelli-00-08-completo",
-                  "refs/remotes/origin/archivio/mannelli-00-08-completo")) {
-      archive <- git_read(c("ls-tree", "-r", "--name-only", ref))
-      if (length(archive)) break
+    # An optional archive supplies evidence only, never the active revision.
+    archive_ref <- getOption("darktriad.validation.archive_ref", "")
+    if (is.character(archive_ref) && length(archive_ref) == 1L &&
+        !is.na(archive_ref) && nzchar(archive_ref)) {
+      commit <- git_read(c("rev-parse", "--verify", "--end-of-options",
+                           shQuote(paste0(archive_ref, "^{commit}"))))
+      if (length(commit) == 1L && grepl("^[0-9a-f]{40,64}$", commit)) {
+        archive <- git_read(c("ls-tree", "-r", "--name-only", commit))
+      }
     }
     add <- function(step, kind, dependency, required,
                     local_status, git_status = "N/A",
@@ -3963,7 +4002,7 @@ local({
              "Clone Git leggibile e git disponibile",
              "Nessuna ref verificabile",
              "NOT_TESTED", detail =
-               "Indicare darktriad.validation.repo o MANNELLI_REFERENCE_REPO.")
+               "Indicare darktriad.validation.repo o DARKTRIAD_REFERENCE_REPO.")
       record("12.dependencies.clean_clone", "12",
              "Sufficienza statica del clone con il solo dataset",
              "Inventario Git dei sorgenti e benchmark",
@@ -4380,7 +4419,7 @@ local({
   # Compare with the preserved verification without
   # assigning retroactive dimension statuses.
   previous_dir <- getOption("darktriad.validation.previous",
-                            Sys.getenv("MANNELLI_VALIDATION_PREVIOUS_DIR",
+                            Sys.getenv("DARKTRIAD_VALIDATION_PREVIOUS_DIR",
                               unset = target))
   previous_csv <- file.path(previous_dir, "02_Validation_Checks.csv")
   previous_checks <- if (usable(previous_csv))
@@ -4406,7 +4445,7 @@ local({
   rownames(manifest) <- NULL
   manifest <- manifest[!duplicated(manifest$relative_path), , drop = FALSE]
   test_path <- getOption("darktriad.validation.test_evidence",
-                         Sys.getenv("MANNELLI_VALIDATION_TEST_EVIDENCE",
+                         Sys.getenv("DARKTRIAD_VALIDATION_TEST_EVIDENCE",
                            unset = ""))
   test_evidence <- if (nzchar(test_path) && usable(test_path)) {
     tryCatch(read_csv(test_path), error = function(e) NULL)
@@ -4892,7 +4931,7 @@ local({
                   total$FAIL, total$NOT_TESTED))
   strict <- getOption("darktriad.validation.strict",
                        identical(tolower(
-                           Sys.getenv("MANNELLI_VALIDATION_STRICT")), "true"))
+                           Sys.getenv("DARKTRIAD_VALIDATION_STRICT")), "true"))
   if (isTRUE(strict) && !total$validation_complete) {
     stop(base::paste0(
       "Step 12 did not establish complete ",

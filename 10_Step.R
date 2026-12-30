@@ -479,6 +479,16 @@ local({
     kernel
   }
 
+  # Accept only the exact former v1 ID from a verified checkpoint.
+  # Preserve its provenance so resumed blocks use the original configuration.
+  legacy_algorithm <- function(id) {
+    if (!is.character(id) || length(id) != 1L || is.na(id) ||
+        !is.null(attributes(id))) return(FALSE)
+    digest <- unname(tools::sha256sum(bytes = charToRaw(id)))
+    identical(digest,
+      "980efd0f07b551defbbe411ea6724508dc03ae9af96e60d23faf76f2ccbf3505")
+  }
+
   prepare_bootstrap <- function(aggregate_sha) {
     kernel <- worker_kernel()
     algorithm <- lapply(as.list(kernel, sorted = TRUE), function(x) {
@@ -498,7 +508,7 @@ local({
     config <- file.path(dir_ck, "configurazione.rds")
     paths <- file.path(dir_ck, sprintf("blocco_%05d.rds", seq_along(batches)))
     context <- list(
-      algorithm = "mannelli.m3.case-dropping.v1",
+      algorithm = "darktriad.m3.case-dropping.v1",
       kernel = fingerprint(algorithm),
       data = rq_sha, step09 = aggregate_sha, R = R.version.string,
       platform = R.version$platform,
@@ -507,19 +517,23 @@ local({
       attempts = attempts, drops = drops,
       block_size = 25L, schedule = fingerprint(schedule)
     )
-    provenance <- fingerprint(context)
     found <- list.files(dir_ck, pattern = "^blocco_.*[.]rds$")
     rq_check(all(found %in% basename(paths)),
              "Ripresa contains unscheduled checkpoint blocks.")
     configured <- file.exists(config) || is_link(config)
     if (configured) {
-      rq_check(identical(context, read_checkpoint(config)),
+      saved <- read_checkpoint(config)
+      if (is.list(saved) && legacy_algorithm(saved[["algorithm"]])) {
+        context$algorithm <- saved[["algorithm"]]
+      }
+      rq_check(identical(context, saved),
                paste("Incompatible checkpoint configuration.",
                      "Use a separate project copy."))
     } else {
       rq_check(!length(found),
                "Ripresa contains checkpoint blocks without configuration.")
     }
+    provenance <- fingerprint(context)
     present <- file.exists(paths) | is_link(paths)
     chunks <- vector("list", length(paths))
     for (k in which(present)) {
