@@ -525,7 +525,7 @@ local({
     }
     missing <- check()
     if (length(missing)) {
-      versions <- ifelse(missing == 'psychonetrics' && pinned,
+      versions <- ifelse(missing == 'psychonetrics' & pinned,
                          'psychonetrics 0.17.8', missing)
       cat('Required R packages: ', paste(versions, collapse = ', '), '\n',
           sep = '')
@@ -567,12 +567,14 @@ local({
       utils::install.packages(ordinary, lib = library_path, repos = cran)
     }
     if (!exact) return(invisible(NULL))
-    db <- tryCatch(utils::available.packages(repos = cran),
+    kind <- getOption('pkgType', .Platform$pkgType)
+    if (kind %in% c('both', 'binary')) kind <- .Platform$pkgType
+    db <- tryCatch(utils::available.packages(repos = cran, type = kind),
                    error = function(e) NULL)
     if (!is.null(db) && 'psychonetrics' %in% rownames(db) &&
         identical(unname(db['psychonetrics', 'Version']), '0.17.8')) {
       utils::install.packages('psychonetrics', lib = library_path,
-                              repos = cran, available = db)
+                              repos = cran, type = kind, available = db)
       return(invisible(NULL))
     }
     sources <- paste0(cran, '/src/contrib/',
